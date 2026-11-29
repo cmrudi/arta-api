@@ -7,6 +7,15 @@ import {
 
 const MONTNETS_PROVIDER = 'montnets';
 
+export type SimPackageOption = {
+  code: string;
+  gb: number;
+  balance: string;
+  validity: number;
+  /** Price in thousand rupiah, e.g. 29 = Rp 29.000. */
+  price: number;
+};
+
 export type SimRegionOption = {
   regionCode: string;
   name: string;
@@ -14,6 +23,8 @@ export type SimRegionOption = {
   /** Cheapest package price in thousand rupiah, e.g. 29 = Rp 29.000. */
   startingPrice: number;
   packageCount: number;
+  /** Packages the card can be bought with, smallest first. */
+  packages: SimPackageOption[];
 };
 
 export type SimLookupResult =
@@ -42,16 +53,16 @@ const listMontnetsRegions = async (): Promise<SimRegionOption[]> => {
     lastKey = page.LastEvaluatedKey;
   } while (lastKey);
 
-  const byRegion = new Map<string, number[]>();
+  const byRegion = new Map<string, SimPackageOption[]>();
 
   for (const product of products) {
-    const code = str(product.code).toLowerCase();
+    const code = str(product.code);
 
     if (
       str(product.provider).toLowerCase() !== MONTNETS_PROVIDER
       || product.enabled !== true
       || product.topupEnabled !== true
-      || code.includes('test')
+      || code.toLowerCase().includes('test')
     ) {
       continue;
     }
@@ -59,22 +70,34 @@ const listMontnetsRegions = async (): Promise<SimRegionOption[]> => {
     const regionCode = str(product.regionCode);
     const price = Number(product.price);
 
-    if (!regionCode) continue;
-    byRegion.set(regionCode, [...(byRegion.get(regionCode) || []), ...(Number.isFinite(price) ? [price] : [])]);
+    if (!regionCode || !code || !Number.isFinite(price)) continue;
+    byRegion.set(regionCode, [
+      ...(byRegion.get(regionCode) || []),
+      {
+        code,
+        gb: Number(product.gb) || 0,
+        balance: str(product.balance) || `${str(product.gb)}GB`,
+        validity: Number(product.validity) || 0,
+        price,
+      },
+    ]);
   }
 
   const regions = await Promise.all(
-    [...byRegion.entries()].map(async ([regionCode, prices]) => {
+    [...byRegion.entries()].map(async ([regionCode, packages]) => {
       const region = (await getRegionByCode(regionCode)).Item;
 
       if (!region || region.enabled !== true) return null;
+
+      const sorted = [...packages].sort((a, b) => a.price - b.price || a.gb - b.gb);
 
       return {
         regionCode,
         name: str(region.name) || regionCode,
         shopImageUrl: str(region.shopImageUrl),
-        startingPrice: prices.length ? Math.min(...prices) : 0,
-        packageCount: prices.length,
+        startingPrice: sorted[0].price,
+        packageCount: sorted.length,
+        packages: sorted,
       };
     }),
   );
