@@ -530,3 +530,18 @@ export const setPartnerType = async (params: { partnerId: string; partnerType: u
 
   return getPartnerDetail(loaded.partner.partnerId);
 };
+
+/**
+ * Finance or customer service renames a partner (display name only, 1-100
+ * characters). Email, key, type and history stay as they are.
+ */
+export const setPartnerName = async (params: { partnerId: string; name: unknown }): Promise<PartnerDetailResult> => {
+  const loaded = await getPartnerDetail(params.partnerId);
+
+  if (!loaded.success) {
+    return loaded;
+  }
+
+  // A missing name is an error here, not "leave unchanged".
+  return updatePartner({ partnerId: loaded.partner.partnerId, name: params.name ?? '' });
+};

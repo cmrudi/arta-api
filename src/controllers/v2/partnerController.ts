@@ -3,6 +3,7 @@ import { Request, Response } from 'express';
 import { AuthenticatedLocals, getAuth0Email } from '../../middlewares/auth0BearerAuth';
 import {
   PartnerFailure,
+  setPartnerName,
   setPartnerType,
   createPartnerByAdmin,
   changeMyPartnerKey,
@@ -173,5 +174,16 @@ export const patchAdminPartnerType = async (req: Request, res: Response): Promis
     return result.success ? res.status(200).json(result) : fail(res, result);
   } catch (error) {
     return serverError(res, 'failed to change partner type', error);
+  }
+};
+
+/** Finance or customer service renames a partner ({ name: string }). */
+export const patchAdminPartnerName = async (req: Request, res: Response): Promise<Response> => {
+  try {
+    const result = await setPartnerName({ partnerId: param(req, 'partnerId'), name: body(req).name });
+
+    return result.success ? res.status(200).json(result) : fail(res, result);
+  } catch (error) {
+    return serverError(res, 'failed to rename partner', error);
   }
 };
