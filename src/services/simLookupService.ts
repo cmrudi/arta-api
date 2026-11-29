@@ -6,6 +6,8 @@ import {
 } from '../lib/dynamoDb';
 
 const MONTNETS_PROVIDER = 'montnets';
+// Regions without a Region.umrah / Region.popular order go last in their section.
+const UNSORTED = 9999;
 
 export type SimPackageOption = {
   code: string;
@@ -25,6 +27,10 @@ export type SimRegionOption = {
   packageCount: number;
   /** Packages the card can be bought with, smallest first. */
   packages: SimPackageOption[];
+  /** Shop section: Umrah (Region.umrah is set) or Negara Populer. */
+  category: 'umrah' | 'popular';
+  /** Order within the section (Region.umrah / Region.popular; lower first). */
+  sortOrder: number;
 };
 
 export type SimLookupResult =
@@ -91,6 +97,10 @@ const listMontnetsRegions = async (): Promise<SimRegionOption[]> => {
 
       const sorted = [...packages].sort((a, b) => a.price - b.price || a.gb - b.gb);
 
+      const umrahOrder = Number(region.umrah);
+      const popularOrder = Number(region.popular);
+      const isUmrah = region.umrah !== undefined && region.umrah !== null && str(region.umrah) !== '';
+
       return {
         regionCode,
         name: str(region.name) || regionCode,
@@ -98,13 +108,17 @@ const listMontnetsRegions = async (): Promise<SimRegionOption[]> => {
         startingPrice: sorted[0].price,
         packageCount: sorted.length,
         packages: sorted,
+        category: isUmrah ? ('umrah' as const) : ('popular' as const),
+        sortOrder: isUmrah
+          ? (Number.isFinite(umrahOrder) ? umrahOrder : UNSORTED)
+          : (Number.isFinite(popularOrder) ? popularOrder : UNSORTED),
       };
     }),
   );
 
   return regions
     .filter((region): region is SimRegionOption => region !== null)
-    .sort((a, b) => a.startingPrice - b.startingPrice || a.name.localeCompare(b.name));
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.startingPrice - b.startingPrice || a.name.localeCompare(b.name));
 };
 
 /**
