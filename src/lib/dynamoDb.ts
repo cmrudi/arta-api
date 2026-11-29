@@ -1332,9 +1332,17 @@ export const queryPublishedEsimOrdersByPartnerId = async (
         TableName: ORDERS_TABLE_NAME,
         IndexName: ORDER_PARTNER_ID_CREATED_AT_INDEX,
         KeyConditionExpression: '#partnerId = :partnerId',
-        FilterExpression: '#status = :published AND #orderType = :esim',
+        // New eSIMs, and physical SIM cards' first packages (orderType sim, SIM_PUBLISHED).
+        FilterExpression:
+          '(#status = :published AND #orderType = :esim) OR (#status = :simPublished AND #orderType = :sim)',
         ExpressionAttributeNames: { '#partnerId': 'partnerId', '#status': 'status', '#orderType': 'orderType' },
-        ExpressionAttributeValues: { ':partnerId': partnerId, ':published': 'ESIM_PUBLISHED', ':esim': 'esim' },
+        ExpressionAttributeValues: {
+          ':partnerId': partnerId,
+          ':published': 'ESIM_PUBLISHED',
+          ':esim': 'esim',
+          ':simPublished': 'SIM_PUBLISHED',
+          ':sim': 'sim',
+        },
         ScanIndexForward: false,
         ExclusiveStartKey: exclusiveStartKey,
       }),
