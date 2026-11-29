@@ -10,6 +10,7 @@ import {
   getPartnerKeyExists,
   patchAdminPartner,
   patchAdminPartnerType,
+  patchAdminPartnerName,
   postRegisterPartner,
 } from '../../controllers/v2/partnerController';
 import { requireAuth0Bearer } from '../../middlewares/auth0BearerAuth';
@@ -41,5 +42,6 @@ partnerRouter.post('/admin/partners', requirePartnerListReader, postAdminPartner
 partnerRouter.get('/admin/partners/:partnerId', requireFinance, getAdminPartner);
 partnerRouter.patch('/admin/partners/:partnerId', requireFinance, patchAdminPartner);
 partnerRouter.patch('/admin/partners/:partnerId/type', requirePartnerListReader, patchAdminPartnerType);
+partnerRouter.patch('/admin/partners/:partnerId/name', requirePartnerListReader, patchAdminPartnerName);
 
 export default partnerRouter;
