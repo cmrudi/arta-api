@@ -1,10 +1,15 @@
 import { randomUUID } from 'crypto';
 
+import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
+
 import {
   createOrder,
   findProductByProductCode,
+  getOrderById,
   getRegionByCode,
+  getSimInventoryByIccid,
   markSimInventoryUsed,
+  querySimCardsByIccid,
   storeSim,
   updateOrderStatus,
 } from '../lib/dynamoDb';
@@ -13,6 +18,8 @@ import { sendInternalOrderConfirm } from './brevoService';
 import { createXploriOrder } from './xploriService';
 
 const XPLORI_PROVIDER = 'xplori';
+const MONTNETS_PROVIDER = 'montnets';
+const MONTNETS_TOPUP_FUNCTION = 'montnetsTopup';
 const PHYSICAL_SIM_TYPE = '0';
 
 export type CreateInternalOrderPayload = {
@@ -31,7 +38,8 @@ type CreateInternalOrderSuccess = {
     price: number;
     status: string;
   };
-  sim: {
+  /** Xplori: the provisioned SIM. Montnets: not set yet (made on Montnets' callback). */
+  sim?: {
     simId: string;
     iccid: string;
     simSerial: string;
@@ -41,7 +49,14 @@ type CreateInternalOrderSuccess = {
 
 type CreateInternalOrderError = {
   success: false;
-  reason: 'PRODUCT_NOT_FOUND' | 'PRODUCT_NOT_XPLORI' | 'PRODUCT_NOT_PHYSICAL' | 'PROVIDER_FAILED';
+  reason:
+    | 'PRODUCT_NOT_FOUND'
+    | 'PRODUCT_NOT_XPLORI'
+    | 'PRODUCT_NOT_PHYSICAL'
+    | 'PRODUCT_NOT_AVAILABLE'
+    | 'SIM_NOT_MONTNETS'
+    | 'SIM_ALREADY_ACTIVE'
+    | 'PROVIDER_FAILED';
   message: string;
 };
 
@@ -75,6 +90,11 @@ export const createInternalOrder = async (
   }
 
   const provider = normalizeString(product.provider).toLowerCase();
+
+  if (provider === MONTNETS_PROVIDER) {
+    return createMontnetsSimOrder(payload, product);
+  }
+
   const xploriProductId = normalizeString(product.xploriProductId);
 
   if (provider !== XPLORI_PROVIDER || !xploriProductId) {
@@ -200,6 +220,115 @@ export const createInternalOrder = async (
       iccid: payload.iccid,
       simSerial: xploriResult.simSerial,
       startUsingDate: xploriResult.startUsingDate,
+    },
+  };
+};
+
+const lambdaClient = new LambdaClient({});
+
+/**
+ * First package for an empty Montnets SIM card, ordered by an admin (no payment).
+ * Same path as a shop purchase: a PAID orderType "sim" Order, then montnetsTopup
+ * places the addpack (PAID -> TOP_UP_ORDERED). Montnets' callback finishes it:
+ * SIMCards row, inventory USED, order SIM_PUBLISHED and the emails.
+ */
+const createMontnetsSimOrder = async (
+  payload: CreateInternalOrderPayload,
+  product: Record<string, unknown>,
+): Promise<CreateInternalOrderResult> => {
+  if (
+    product.enabled !== true
+    || product.topupEnabled !== true
+    || !normalizeString(product.montnetsPackCode)
+  ) {
+    return {
+      success: false,
+      reason: 'PRODUCT_NOT_AVAILABLE',
+      message: 'this Montnets plan is not enabled for SIM cards',
+    };
+  }
+
+  const inventory = (await getSimInventoryByIccid(payload.iccid)).Item;
+
+  if (!inventory || normalizeString(inventory.provider).toLowerCase() !== MONTNETS_PROVIDER) {
+    return {
+      success: false,
+      reason: 'SIM_NOT_MONTNETS',
+      message: 'ICCID is not a Montnets card in SIMCardInventory',
+    };
+  }
+
+  if (((await querySimCardsByIccid(payload.iccid)).Items || []).length > 0) {
+    return {
+      success: false,
+      reason: 'SIM_ALREADY_ACTIVE',
+      message: 'this SIM card already has a plan; add more as a top-up',
+    };
+  }
+
+  const price = parseNumber(product.price) * 1000;
+  const orderId = randomUUID();
+
+  const order: OrderItem = {
+    orderId,
+    email: payload.email,
+    customerName: payload.customerName,
+    customerPhone: payload.customerPhone,
+    productCode: payload.productCode,
+    iccid: payload.iccid,
+    price,
+    paymentType: 'internal',
+    orderType: 'sim',
+    provider: MONTNETS_PROVIDER,
+    createdAt: new Date().toISOString(),
+    status: 'PAID',
+  };
+  console.log('Creating internal montnets SIM card order:', order);
+
+  await createOrder(order);
+
+  // Wait for the addpack request so the admin sees right away if Montnets refused it.
+  try {
+    const response = await lambdaClient.send(
+      new InvokeCommand({
+        FunctionName: MONTNETS_TOPUP_FUNCTION,
+        InvocationType: 'RequestResponse',
+        Payload: Buffer.from(JSON.stringify({ orderId })),
+      }),
+    );
+
+    if (response.FunctionError) {
+      console.error('montnetsTopup failed for internal order', {
+        orderId,
+        payload: response.Payload ? Buffer.from(response.Payload).toString() : '',
+      });
+    }
+  } catch (error) {
+    console.error('Failed to invoke montnetsTopup for internal order', {
+      orderId,
+      error: error instanceof Error ? error.message : error,
+    });
+  }
+
+  const saved = (await getOrderById(orderId)).Item || {};
+  const status = normalizeString(saved.status) || 'PAID';
+
+  if (status === 'PROVIDER_FAILED' || status === 'PAID') {
+    return {
+      success: false,
+      reason: 'PROVIDER_FAILED',
+      message: normalizeString(saved.providerError)
+        || `Montnets did not accept the package (order ${orderId} is ${status})`,
+    };
+  }
+
+  return {
+    success: true,
+    order: {
+      orderId,
+      productCode: payload.productCode,
+      price,
+      status,
     },
   };
 };

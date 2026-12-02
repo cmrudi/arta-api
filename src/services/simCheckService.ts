@@ -3,7 +3,10 @@ import {
   getSimInventoryByIccid,
   querySimCardsByIccid,
 } from '../lib/dynamoDb';
+import { listMontnetsRegions, SimRegionOption } from './simLookupService';
 import { getXploriSimInfo, getXploriUsage } from './xploriService';
+
+const MONTNETS_PROVIDER = 'montnets';
 
 type XploriSection = Record<string, unknown> | { error: string } | null;
 
@@ -11,7 +14,11 @@ type SimCheckSuccess = {
   success: true;
   iccid: string;
   inventory: Record<string, unknown>;
+  /** Card supplier from SIMCardInventory.provider ('montnets', or '' for Xplori cards). */
+  provider: string;
   eligibleToAddPackage: boolean;
+  /** Montnets card with no package yet: the countries and plans it can get. */
+  regions?: SimRegionOption[];
   order: Record<string, unknown> | null;
   simCard: Record<string, unknown> | null;
   simInfo: XploriSection;
@@ -59,6 +66,27 @@ export const checkSim = async (iccid: string): Promise<SimCheckResult> => {
   const orderId = simCard ? String(simCard.orderId || '') : '';
   const order = orderId ? (await getOrderById(orderId)).Item ?? null : null;
 
+  const provider = String(inventory.provider || '').trim().toLowerCase();
+
+  // Montnets card: no Xplori lookups. With no SIMCards row it has no package
+  // yet (same rule as the shop's /simcard page), so it can get its first plan.
+  if (provider === MONTNETS_PROVIDER) {
+    const eligibleToAddPackage = simCard === null;
+
+    return {
+      success: true,
+      iccid,
+      inventory,
+      provider,
+      eligibleToAddPackage,
+      regions: eligibleToAddPackage ? await listMontnetsRegions() : undefined,
+      order,
+      simCard,
+      simInfo: null,
+      usage: null,
+    };
+  }
+
   const [simInfo, usage] = await Promise.all([
     settle(() => getXploriSimInfo(iccid)),
     orderId ? settle(() => getXploriUsage(orderId)) : Promise.resolve(null),
@@ -68,6 +96,7 @@ export const checkSim = async (iccid: string): Promise<SimCheckResult> => {
     success: true,
     iccid,
     inventory,
+    provider,
     // In inventory but no order yet → the SIM can have a package added.
     eligibleToAddPackage: order === null,
     order,

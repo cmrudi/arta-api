@@ -43,7 +43,19 @@ export const createInternalOrder = async (
         });
       }
 
-      if (result.reason === 'PRODUCT_NOT_XPLORI' || result.reason === 'PRODUCT_NOT_PHYSICAL') {
+      if (result.reason === 'SIM_ALREADY_ACTIVE') {
+        return res.status(409).json({
+          success: false,
+          message: result.message,
+        });
+      }
+
+      if (
+        result.reason === 'PRODUCT_NOT_XPLORI'
+        || result.reason === 'PRODUCT_NOT_PHYSICAL'
+        || result.reason === 'PRODUCT_NOT_AVAILABLE'
+        || result.reason === 'SIM_NOT_MONTNETS'
+      ) {
         return res.status(400).json({
           success: false,
           message: result.message,
@@ -52,7 +64,7 @@ export const createInternalOrder = async (
 
       return res.status(502).json({
         success: false,
-        message: 'failed to provision sim with xplori',
+        message: result.message || 'failed to provision sim',
         error: result.message,
       });
     }

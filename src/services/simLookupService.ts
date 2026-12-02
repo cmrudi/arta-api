@@ -49,7 +49,7 @@ const str = (value: unknown): string => (typeof value === 'string' ? value.trim(
  * Regions a Montnets SIM card can get a package for: regions (enabled) that
  * have enabled, top-up-enabled Montnets products. Test products are left out.
  */
-const listMontnetsRegions = async (): Promise<SimRegionOption[]> => {
+export const listMontnetsRegions = async (): Promise<SimRegionOption[]> => {
   const products: Record<string, unknown>[] = [];
   let lastKey: Record<string, unknown> | undefined;
 
