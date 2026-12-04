@@ -6,6 +6,7 @@ import {
   queryPartnerAccountsByKey,
   queryPublishedEsimOrdersByPartnerId,
   scanPartnerAccounts,
+  scanPartnerWallets,
   setPartnerAccountEmail,
   updatePartnerAccountType,
   setPartnerAccountKey,
@@ -311,21 +312,44 @@ export type PartnerView = PartnerAccount & {
   /** Another account has the same login email or key (should not happen). */
   duplicateEmail?: boolean;
   duplicateKey?: boolean;
+  /**
+   * The partner's wallet (PartnerWallet), 0 when they have none yet: what they
+   * can withdraw now, what an open withdrawal holds, and the running totals.
+   */
+  balance: number;
+  onHold: number;
+  totalCredited: number;
+  totalPaidOut: number;
+};
+
+const walletNumber = (value: unknown): number => {
+  const amount = Number(value);
+  return Number.isFinite(amount) ? amount : 0;
 };
 
 export const listPartners = async (): Promise<PartnerView[]> => {
-  const accounts = realAccounts(await scanPartnerAccounts(PARTNER_ID_PREFIX));
+  const [scanned, wallets] = await Promise.all([scanPartnerAccounts(PARTNER_ID_PREFIX), scanPartnerWallets()]);
+  const accounts = realAccounts(scanned);
+  const walletById = new Map(wallets.map((wallet) => [String(wallet.partnerId), wallet]));
   const count = (values: string[]) =>
     values.reduce((map, value) => map.set(value, (map.get(value) || 0) + 1), new Map<string, number>());
   const emails = count(accounts.map((account) => account.email));
   const keys = count(accounts.map((account) => account.key).filter(Boolean));
 
   return accounts
-    .map((account) => ({
-      ...account,
-      ...((emails.get(account.email) || 0) > 1 ? { duplicateEmail: true } : {}),
-      ...(account.key && (keys.get(account.key) || 0) > 1 ? { duplicateKey: true } : {}),
-    }))
+    .map((account) => {
+      const wallet = walletById.get(account.partnerId) || {};
+
+      return {
+        ...account,
+        ...((emails.get(account.email) || 0) > 1 ? { duplicateEmail: true } : {}),
+        ...(account.key && (keys.get(account.key) || 0) > 1 ? { duplicateKey: true } : {}),
+        balance: walletNumber(wallet.balance),
+        onHold: walletNumber(wallet.onHold),
+        totalCredited: walletNumber(wallet.totalCredited),
+        totalPaidOut: walletNumber(wallet.totalPaidOut),
+      };
+    })
     .sort((a, b) => a.email.localeCompare(b.email) || byAge(a, b));
 };
 
