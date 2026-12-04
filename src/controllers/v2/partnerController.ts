@@ -15,6 +15,7 @@ import {
   registerPartner,
   updatePartner,
 } from '../../services/partnerService';
+import { getAdminPartnerOrders } from '../../services/partnerOrdersAdminService';
 
 const STATUS_BY_REASON: Record<string, number> = {
   PARTNER_NOT_FOUND: 404,
@@ -133,6 +134,19 @@ export const getAdminPartner = async (req: Request, res: Response): Promise<Resp
     return result.success ? res.status(200).json(result) : fail(res, result);
   } catch (error) {
     return serverError(res, 'failed to read partner', error);
+  }
+};
+
+/** Every order of one partner with its commission (finance and customer service). */
+export const getAdminPartnerOrdersHandler = async (req: Request, res: Response): Promise<Response> => {
+  try {
+    const result = await getAdminPartnerOrders(param(req, 'partnerId'));
+
+    return result.success
+      ? res.status(200).json(result)
+      : res.status(result.status).json({ success: false, reason: result.reason, message: result.message });
+  } catch (error) {
+    return serverError(res, 'failed to list partner orders', error);
   }
 };
 

@@ -1387,3 +1387,77 @@ export const setPartnerWithdrawalFields = async (params: {
     }),
   );
 };
+
+// ---------------------------------------------------------------------------
+// Admin partner detail: every order of one partner, its SIM and the rates.
+
+const ORDER_PARTNER_KEY_CREATED_AT_INDEX = 'partner-createdAt-index';
+const SIM_CARDS_ORDER_ID_INDEX = 'orderId-index';
+const PARTNER_COMMISSION_TABLE_NAME = 'PartnerCommission';
+
+const queryAllOrders = async (indexName: string, attribute: string, value: string): Promise<Record<string, unknown>[]> => {
+  const items: Record<string, unknown>[] = [];
+  let exclusiveStartKey: Record<string, unknown> | undefined;
+
+  do {
+    const page = await sendDynamoCommand<{
+      Items?: Record<string, unknown>[];
+      LastEvaluatedKey?: Record<string, unknown>;
+    }>(
+      new QueryCommand({
+        TableName: ORDERS_TABLE_NAME,
+        IndexName: indexName,
+        KeyConditionExpression: '#a = :v',
+        ExpressionAttributeNames: { '#a': attribute },
+        ExpressionAttributeValues: { ':v': value },
+        ScanIndexForward: false,
+        ExclusiveStartKey: exclusiveStartKey,
+      }),
+    );
+
+    items.push(...(page.Items || []));
+    exclusiveStartKey = page.LastEvaluatedKey;
+  } while (exclusiveStartKey);
+
+  return items;
+};
+
+/** Every order credited to this partnerId, any status, newest first. */
+export const queryAllOrdersByPartnerId = (partnerId: string): Promise<Record<string, unknown>[]> =>
+  queryAllOrders(ORDER_PARTNER_ID_CREATED_AT_INDEX, 'partnerId', partnerId);
+
+/** Every order that came through this affiliate key (some top-ups carry only the key). */
+export const queryAllOrdersByPartnerKey = (key: string): Promise<Record<string, unknown>[]> =>
+  queryAllOrders(ORDER_PARTNER_KEY_CREATED_AT_INDEX, 'partner', key);
+
+/** The SIM record(s) issued for an order (normally one). */
+export const querySimCardsByOrderId = async (orderId: string): Promise<Record<string, unknown>[]> => {
+  const page = await sendDynamoCommand<{ Items?: Record<string, unknown>[] }>(
+    new QueryCommand({
+      TableName: SIM_CARDS_TABLE_NAME,
+      IndexName: SIM_CARDS_ORDER_ID_INDEX,
+      KeyConditionExpression: 'orderId = :o',
+      ExpressionAttributeValues: { ':o': orderId },
+    }),
+  );
+
+  return page.Items || [];
+};
+
+/** All PartnerCommission rows (a few dozen: per product x partner type, plus default#<type>). */
+export const scanPartnerCommissions = async (): Promise<Record<string, unknown>[]> => {
+  const items: Record<string, unknown>[] = [];
+  let exclusiveStartKey: Record<string, unknown> | undefined;
+
+  do {
+    const page = await sendDynamoCommand<{
+      Items?: Record<string, unknown>[];
+      LastEvaluatedKey?: Record<string, unknown>;
+    }>(new ScanCommand({ TableName: PARTNER_COMMISSION_TABLE_NAME, ExclusiveStartKey: exclusiveStartKey }));
+
+    items.push(...(page.Items || []));
+    exclusiveStartKey = page.LastEvaluatedKey;
+  } while (exclusiveStartKey);
+
+  return items;
+};

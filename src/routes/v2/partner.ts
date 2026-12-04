@@ -3,6 +3,7 @@ import { Router } from 'express';
 import {
   getAdminPartner,
   getAdminPartners,
+  getAdminPartnerOrdersHandler,
   postAdminPartner,
   getMyPartner,
   getMyPartnerOrders,
@@ -40,6 +41,7 @@ const requirePartnerListReader = [requireAuth0Bearer, requireAnyAuth0Role(PARTNE
 partnerRouter.get('/admin/partners', requirePartnerListReader, getAdminPartners);
 partnerRouter.post('/admin/partners', requirePartnerListReader, postAdminPartner);
 partnerRouter.get('/admin/partners/:partnerId', requireFinance, getAdminPartner);
+partnerRouter.get('/admin/partners/:partnerId/orders', requirePartnerListReader, getAdminPartnerOrdersHandler);
 partnerRouter.patch('/admin/partners/:partnerId', requireFinance, patchAdminPartner);
 partnerRouter.patch('/admin/partners/:partnerId/type', requirePartnerListReader, patchAdminPartnerType);
 partnerRouter.patch('/admin/partners/:partnerId/name', requirePartnerListReader, patchAdminPartnerName);
