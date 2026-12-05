@@ -244,7 +244,8 @@ const maskName = (name = ''): string =>
 
 /**
  * What a partner may see of an order: no customer details beyond a masked
- * email and name, and their commission in place of the price. Same fields as
+ * email and name, and their commission in place of the price (the credited
+ * amount once the order is credited). Same fields as
  * the old AffiliateGetOrders Lambda returned.
  */
 const toPartnerOrder = (order: Record<string, unknown>): Record<string, unknown> => {
@@ -264,7 +265,9 @@ const toPartnerOrder = (order: Record<string, unknown>): Record<string, unknown>
     }
   }
 
-  out.price = order.partnerSharing ?? 0;
+  // The commission actually credited (partnerCommissionCredit Lambda), else
+  // the old per-order partnerSharing estimate for orders not credited yet.
+  out.price = order.partnerCommission ?? order.partnerSharing ?? 0;
   return out;
 };
 
