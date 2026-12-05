@@ -20,8 +20,8 @@ import {
 } from '../../controllers/v2/partnerPayoutController';
 import { requireAuth0Bearer } from '../../middlewares/auth0BearerAuth';
 import { requireAuth0EndUser } from '../../middlewares/auth0EndUserAuth';
-import { requireAuth0Role } from '../../middlewares/auth0RoleAuth';
-import { PARTNER_PAYOUT_ROLE } from '../../models/partnerPayout';
+import { requireAnyAuth0Role } from '../../middlewares/auth0RoleAuth';
+import { PARTNER_PAYOUT_ADMIN_ROLES } from '../../models/partnerPayout';
 
 const partnerPayoutRouter = Router();
 
@@ -38,31 +38,32 @@ partnerPayoutRouter.post(
   postCancelMyPartnerWithdrawal,
 );
 
-// Finance: an arta-admin access token whose user has the finance role.
-const requireFinance = [requireAuth0Bearer, requireAuth0Role(PARTNER_PAYOUT_ROLE)];
+// Finance or customer service: an arta-admin access token whose user has the
+// finance or customer role.
+const requirePayoutAdmin = [requireAuth0Bearer, requireAnyAuth0Role(PARTNER_PAYOUT_ADMIN_ROLES)];
 
-partnerPayoutRouter.get('/admin/partner-wallets', requireFinance, getAdminPartnerWallets);
-partnerPayoutRouter.get('/admin/partner-wallets/:partnerId', requireFinance, getAdminPartnerWallet);
-partnerPayoutRouter.post('/admin/partner-wallets/adjustments', requireFinance, postAdminPartnerAdjustment);
-partnerPayoutRouter.get('/admin/partner-withdrawals', requireFinance, getAdminPartnerWithdrawals);
+partnerPayoutRouter.get('/admin/partner-wallets', requirePayoutAdmin, getAdminPartnerWallets);
+partnerPayoutRouter.get('/admin/partner-wallets/:partnerId', requirePayoutAdmin, getAdminPartnerWallet);
+partnerPayoutRouter.post('/admin/partner-wallets/adjustments', requirePayoutAdmin, postAdminPartnerAdjustment);
+partnerPayoutRouter.get('/admin/partner-withdrawals', requirePayoutAdmin, getAdminPartnerWithdrawals);
 // XenithPay account balance - what approved payouts are paid from.
-partnerPayoutRouter.get('/admin/payout-balance', requireFinance, getAdminPayoutBalance);
-partnerPayoutRouter.get('/admin/partner-withdrawals/:withdrawalId', requireFinance, getAdminPartnerWithdrawal);
+partnerPayoutRouter.get('/admin/payout-balance', requirePayoutAdmin, getAdminPayoutBalance);
+partnerPayoutRouter.get('/admin/partner-withdrawals/:withdrawalId', requirePayoutAdmin, getAdminPartnerWithdrawal);
 partnerPayoutRouter.post(
   '/admin/partner-withdrawals/:withdrawalId/approve',
-  requireFinance,
+  requirePayoutAdmin,
   postApprovePartnerWithdrawal,
 );
 partnerPayoutRouter.post(
   '/admin/partner-withdrawals/:withdrawalId/reject',
-  requireFinance,
+  requirePayoutAdmin,
   postRejectPartnerWithdrawal,
 );
-partnerPayoutRouter.post('/admin/partner-withdrawals/:withdrawalId/pay', requireFinance, postPayPartnerWithdrawal);
+partnerPayoutRouter.post('/admin/partner-withdrawals/:withdrawalId/pay', requirePayoutAdmin, postPayPartnerWithdrawal);
 // Approve sends the payout through XenithPay; this retries one that could not be sent.
 partnerPayoutRouter.post(
   '/admin/partner-withdrawals/:withdrawalId/send-payout',
-  requireFinance,
+  requirePayoutAdmin,
   postSendPartnerWithdrawalPayout,
 );
 

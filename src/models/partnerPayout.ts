@@ -178,3 +178,10 @@ export const MAX_PAYOUT_NOTE_LENGTH = 500;
  * app already gates Finance on.
  */
 export const PARTNER_PAYOUT_ROLE = 'finance';
+
+/**
+ * Roles that may use the admin Partner Payouts page: view wallets and
+ * withdrawals, approve / reject / pay them and adjust balances. Customer
+ * service (Auth0 "customer") was added on 2026-12-05 at the owner's request.
+ */
+export const PARTNER_PAYOUT_ADMIN_ROLES = ['finance', 'customer'] as const;
