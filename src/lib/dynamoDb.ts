@@ -1461,3 +1461,36 @@ export const scanPartnerCommissions = async (): Promise<Record<string, unknown>[
 
   return items;
 };
+
+const PRODUCT_MAPPING_REGION_PROVIDER_INDEX = 'regionCodeAndProvider-index';
+
+/** Every product of one region and provider (e.g. tsel-roaming-sa + iak). */
+export const queryProductMappingsByRegionAndProvider = async (
+  regionCode: string,
+  provider: string,
+): Promise<Record<string, unknown>[]> => {
+  const items: Record<string, unknown>[] = [];
+  let lastKey: Record<string, unknown> | undefined;
+
+  do {
+    const page = await sendDynamoCommand<{
+      Items?: Record<string, unknown>[];
+      LastEvaluatedKey?: Record<string, unknown>;
+    }>(
+      new QueryCommand({
+        TableName: PRODUCT_MAPPING_TABLE_NAME,
+        IndexName: PRODUCT_MAPPING_REGION_PROVIDER_INDEX,
+        KeyConditionExpression: 'regionCode = :regionCode AND provider = :provider',
+        ExpressionAttributeValues: {
+          ':regionCode': regionCode,
+          ':provider': provider,
+        },
+        ExclusiveStartKey: lastKey,
+      }),
+    );
+    items.push(...(page.Items || []));
+    lastKey = page.LastEvaluatedKey;
+  } while (lastKey);
+
+  return items;
+};
