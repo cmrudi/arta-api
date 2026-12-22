@@ -139,8 +139,10 @@ export const normalizeWhatsapp = (value: unknown): string | null => {
 const toPublic = (email: string, item?: CustomerProfile, who?: CustomerIdentity): PublicProfile => ({
   userId: item?.userId || null,
   email: item?.email || email,
-  firstName: (item ? item.firstName : who?.firstName) || null,
-  lastName: (item ? item.lastName : who?.lastName) || null,
+  // A saved name always has a first name. A row without one (made before a name was
+  // saved, e.g. by the userId backfill) shows the login's name, as no row would.
+  firstName: (item?.firstName ? item.firstName : who?.firstName) || null,
+  lastName: (item?.firstName ? item.lastName : who?.lastName) || null,
   whatsapp: item?.whatsapp || null,
   whatsappVerifiedAt: item?.whatsappVerifiedAt || null,
 });
