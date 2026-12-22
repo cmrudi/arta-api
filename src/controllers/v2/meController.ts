@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
 
-import { AuthenticatedLocals, getAuth0Email } from '../../middlewares/auth0BearerAuth';
+import { AuthenticatedLocals, getAuth0Email, getAuth0UserId } from '../../middlewares/auth0BearerAuth';
 import {
   confirmWhatsappChange,
   createProfileIfMissing,
@@ -14,22 +14,26 @@ import {
 
 type Res = Response<unknown, AuthenticatedLocals>;
 
-// The customer is identified only by the token: its Auth0 user id (sub) and email.
+// The customer is identified only by the token: its Arta userId (user_id claim,
+// when the Auth0 Action added it), its Auth0 user id (sub) and its verified email.
 const withCustomer = async (res: Res, fn: (who: CustomerIdentity) => Promise<unknown>): Promise<Response> => {
-  const email = getAuth0Email(res.locals.auth);
-  const sub = res.locals.auth?.sub;
+  const auth = res.locals.auth;
+  const userId = getAuth0UserId(auth);
+  // An email the token marks unverified is not used to find or create a profile.
+  const email = auth?.email_verified === false ? undefined : getAuth0Email(auth);
+  const sub = auth?.sub;
   const claim = (k: string): string | undefined => {
-    const v = res.locals.auth?.[k];
+    const v = auth?.[k];
 
     return typeof v === 'string' && v.trim() ? v.trim() : undefined;
   };
 
-  if (!email || typeof sub !== 'string' || !sub.trim()) {
-    return res.status(403).json({ success: false, message: 'token does not carry an email and user id' });
+  if (typeof sub !== 'string' || !sub.trim() || (!userId && !email)) {
+    return res.status(403).json({ success: false, message: 'token does not carry a user id or an email' });
   }
 
   try {
-    return res.status(200).json({ success: true, ...((await fn({ auth0UserId: sub.trim(), email, firstName: claim('given_name'), lastName: claim('family_name') })) as object) });
+    return res.status(200).json({ success: true, ...((await fn({ userId, auth0UserId: sub.trim(), email, firstName: claim('given_name'), lastName: claim('family_name') })) as object) });
   } catch (error) {
     if (error instanceof ProfileError) {
       return res.status(error.status).json({ success: false, reason: error.reason, message: error.message });

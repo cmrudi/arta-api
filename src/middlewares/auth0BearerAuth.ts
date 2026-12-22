@@ -59,6 +59,18 @@ export const getAuth0Email = (payload?: Record<string, unknown>): string | undef
   return undefined;
 };
 
+// The customer's Arta userId (CustomerProfile.userId), added by the Auth0
+// post-login Action from app_metadata.arta_user_id.
+export const AUTH0_USER_ID_CLAIM = 'https://api.artamobile.id/user_id';
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export const getAuth0UserId = (payload?: Record<string, unknown>): string | undefined => {
+  const value = payload?.[AUTH0_USER_ID_CLAIM];
+
+  return typeof value === 'string' && UUID.test(value.trim()) ? value.trim().toLowerCase() : undefined;
+};
+
 let cachedIssuer = '';
 let cachedJwksByKid: Map<string, string> | undefined;
 

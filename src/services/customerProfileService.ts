@@ -8,9 +8,11 @@
 //   firstName, lastName (S)    from the login (Google gives them) or typed on the profile page
 //   whatsapp (S, E.164)        set only after the WhatsApp code is approved
 //
-// A login is matched by auth0UserId first, then by email: the API only accepts
-// verified emails, so a customer who signs in with Google one day and with email
-// + password the next (two Auth0 user ids, same email) still gets one profile.
+// A login is matched by its userId: the https://api.artamobile.id/user_id claim
+// the Auth0 post-login Action puts in the token (app_metadata.arta_user_id). A
+// token without that claim (issued before the Action, or by an older session) is
+// matched the old way: auth0UserId first, then the verified email, then the
+// email-derived id. Email is optional: a customer may have none (WhatsApp login).
 import { createHmac, randomInt, timingSafeEqual } from 'crypto';
 
 import { GetCommand, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
@@ -59,7 +61,7 @@ const sameHash = (a: string, b: string): boolean => {
 export type CustomerProfile = {
   userId: string;
   auth0UserId: string;
-  email: string;
+  email?: string; // absent for a customer without an email (WhatsApp login)
   firstName?: string;
   lastName?: string;
   whatsapp?: string;
@@ -76,11 +78,19 @@ export type CustomerProfile = {
 };
 
 /** Who is calling, from the Auth0 token. Names are the token's given_name / family_name, if any. */
-export type CustomerIdentity = { auth0UserId: string; email: string; firstName?: string; lastName?: string };
+export type CustomerIdentity = {
+  /** From the token's user_id claim; authoritative when present. */
+  userId?: string;
+  auth0UserId: string;
+  /** Verified email from the token, if any. */
+  email?: string;
+  firstName?: string;
+  lastName?: string;
+};
 
 export type PublicProfile = {
   userId: string | null;
-  email: string;
+  email: string | null;
   firstName: string | null;
   lastName: string | null;
   whatsapp: string | null;
@@ -111,6 +121,20 @@ export class ProfileError extends Error {
 
 const normalizeEmail = (value: string): string => value.trim().toLowerCase();
 
+/** The caller's email, normalized; undefined when the login has none. */
+const emailOf = (who: CustomerIdentity): string | undefined =>
+  who.email && who.email.trim() ? normalizeEmail(who.email) : undefined;
+
+/** The id a new profile for this caller gets: the token's userId, else the email-derived one. */
+const newUserIdFor = (who: CustomerIdentity): string => {
+  if (who.userId) return who.userId;
+  const email = emailOf(who);
+
+  if (!email) throw new ProfileError(403, 'NO_IDENTITY', 'login carries neither a user id nor an email');
+
+  return emailUserId(email);
+};
+
 /**
  * A WhatsApp number in E.164. Indonesian local forms (08…, 8…, 628…) become +62…;
  * other countries must be typed with their + prefix. Null if it does not look valid.
@@ -137,9 +161,9 @@ export const normalizeWhatsapp = (value: unknown): string | null => {
 };
 
 // Saved names win; before anything is saved, the login's names are shown.
-const toPublic = (email: string, item?: CustomerProfile, who?: CustomerIdentity): PublicProfile => ({
+const toPublic = (email: string | undefined, item?: CustomerProfile, who?: CustomerIdentity): PublicProfile => ({
   userId: item?.userId || null,
-  email: item?.email || email,
+  email: item?.email || email || null,
   // A saved name always has a first name. A row without one (made before a name was
   // saved, e.g. by the userId backfill) shows the login's name, as no row would.
   firstName: (item?.firstName ? item.firstName : who?.firstName) || null,
@@ -164,13 +188,21 @@ const queryOne = async (index: string, key: string, value: string): Promise<Cust
   return items.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))[0];
 };
 
-/** The profile for this login: by Auth0 user id, else by (verified) email. */
+/**
+ * The profile for this login. With a userId (token claim) only that row counts.
+ * Without one: by Auth0 user id, else by (verified) email.
+ */
 const findProfile = async (who: CustomerIdentity): Promise<CustomerProfile | undefined> => {
+  if (who.userId) return getByUserId(who.userId);
+
   const byAuth0 = await queryOne(AUTH0_INDEX, 'auth0UserId', who.auth0UserId);
 
   if (byAuth0) return byAuth0;
 
-  const email = normalizeEmail(who.email);
+  const email = emailOf(who);
+
+  if (!email) return undefined;
+
   const byEmail = await queryOne(EMAIL_INDEX, 'email', email);
 
   if (byEmail) return byEmail;
@@ -188,7 +220,7 @@ const getByUserId = async (userId: string): Promise<CustomerProfile | undefined>
 };
 
 export const getProfile = async (who: CustomerIdentity): Promise<PublicProfile> =>
-  toPublic(normalizeEmail(who.email), await findProfile(who), who);
+  toPublic(emailOf(who), await findProfile(who), who);
 
 /** Names from the token, cleaned; dropped if they would not pass normalizeName. */
 const tokenNames = (who: CustomerIdentity): { firstName?: string; lastName?: string } => {
@@ -200,9 +232,9 @@ const tokenNames = (who: CustomerIdentity): { firstName?: string; lastName?: str
 
 /** A new profile row for this login (names from the token when it has them). */
 const newProfile = (who: CustomerIdentity, stamp: string, extra: Partial<CustomerProfile>): CustomerProfile => ({
-  userId: emailUserId(normalizeEmail(who.email)),
+  userId: newUserIdFor(who),
   auth0UserId: who.auth0UserId,
-  email: normalizeEmail(who.email),
+  ...(emailOf(who) ? { email: emailOf(who) } : {}),
   ...tokenNames(who),
   ...extra,
   createdAt: stamp,
@@ -215,7 +247,7 @@ export const updateName = async (
   rawFirst: unknown,
   rawLast: unknown,
 ): Promise<PublicProfile> => {
-  const email = normalizeEmail(who.email);
+  const email = emailOf(who);
   const firstName = normalizeName(rawFirst);
   const lastName = normalizeName(rawLast);
 
@@ -283,7 +315,7 @@ export const startWhatsappChange = async (
   if (count >= MAX_CODES_PER_HOUR) throw new ProfileError(429, 'TOO_MANY_CODES', 'too many codes requested, try again later');
 
   const stamp = now.toISOString();
-  const userId = item?.userId || emailUserId(normalizeEmail(who.email));
+  const userId = item?.userId || newUserIdFor(who);
   const code = String(randomInt(0, 1000000)).padStart(6, '0');
   const sent = await sendWhatsappTemplate(to, otpTemplate(locale), { 1: code });
 
@@ -340,7 +372,7 @@ export const startWhatsappChange = async (
 
 /** Checks the code for the pending number and, if it matches, saves the number. */
 export const confirmWhatsappChange = async (who: CustomerIdentity, rawCode: unknown): Promise<PublicProfile> => {
-  const email = normalizeEmail(who.email);
+  const email = emailOf(who);
   const code = typeof rawCode === 'string' ? rawCode.replace(/\s/g, '') : '';
 
   if (!/^\d{6}$/.test(code)) throw new ProfileError(400, 'INVALID_CODE', 'a 6-digit code is required');
@@ -402,7 +434,7 @@ export const confirmWhatsappChange = async (who: CustomerIdentity, rawCode: unkn
 
 /** Removes the WhatsApp number; the profile row (userId, auth0UserId, email) stays. */
 export const removeWhatsapp = async (who: CustomerIdentity): Promise<PublicProfile> => {
-  const email = normalizeEmail(who.email);
+  const email = emailOf(who);
   const item = await findProfile(who);
 
   if (!item) return toPublic(email);
@@ -436,7 +468,7 @@ export const removeWhatsapp = async (who: CustomerIdentity): Promise<PublicProfi
 export const createProfileIfMissing = async (
   who: CustomerIdentity,
 ): Promise<{ profile: PublicProfile; created: boolean }> => {
-  const email = normalizeEmail(who.email);
+  const email = emailOf(who);
   const found = await findProfile(who);
 
   if (found) return { profile: toPublic(email, found, who), created: false };
