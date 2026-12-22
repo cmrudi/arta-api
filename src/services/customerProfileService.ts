@@ -11,19 +11,49 @@
 // A login is matched by auth0UserId first, then by email: the API only accepts
 // verified emails, so a customer who signs in with Google one day and with email
 // + password the next (two Auth0 user ids, same email) still gets one profile.
-import { randomUUID } from 'crypto';
+import { createHmac, randomInt, randomUUID, timingSafeEqual } from 'crypto';
 
 import { GetCommand, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 
 import { dynamoDocClient } from '../lib/dynamo';
-import { checkWhatsAppCode, isTwilioVerifyConfigured, sendWhatsAppCode } from '../lib/twilioVerify';
+import { isTwilioWhatsappConfigured, sendWhatsappTemplate } from '../lib/twilioWhatsapp';
 
 const TABLE = process.env.CUSTOMER_PROFILE_TABLE_NAME || 'CustomerProfile';
 const AUTH0_INDEX = 'auth0UserId-index';
 const EMAIL_INDEX = 'email-index';
-// At most this many codes per customer per hour (Twilio also limits per number).
+// At most this many codes per customer per hour, and not more often than every 30 s.
 const MAX_CODES_PER_HOUR = 5;
 const HOUR_MS = 60 * 60 * 1000;
+const MIN_RESEND_MS = 30 * 1000;
+// A code is valid for 10 minutes and for at most 5 wrong tries.
+const CODE_TTL_MS = 10 * 60 * 1000;
+const MAX_CODE_ATTEMPTS = 5;
+
+// Our own one-time codes, sent with a Meta-approved WhatsApp *authentication*
+// template through Twilio's Messages API (variable {{1}} = the code). Only an
+// HMAC of the code is stored. Env: TWILIO_TEMPLATE_WHATSAPP_OTP (HX..., default
+// language), optional TWILIO_TEMPLATE_WHATSAPP_OTP_EN, optional WHATSAPP_OTP_SECRET
+// (HMAC key; falls back to TWILIO_AUTH_TOKEN).
+const otpTemplate = (locale?: string): string => {
+  const en = (process.env.TWILIO_TEMPLATE_WHATSAPP_OTP_EN || '').trim();
+
+  return (locale === 'en' && en) || (process.env.TWILIO_TEMPLATE_WHATSAPP_OTP || '').trim();
+};
+
+const otpKey = (): string => (process.env.WHATSAPP_OTP_SECRET || process.env.TWILIO_AUTH_TOKEN || '').trim();
+
+const isOtpConfigured = (): boolean => isTwilioWhatsappConfigured() && Boolean(otpTemplate()) && Boolean(otpKey());
+
+/** HMAC of the code, bound to the profile and the number it was sent to. */
+const hashCode = (userId: string, to: string, code: string): string =>
+  createHmac('sha256', otpKey()).update(`${userId}|${to}|${code}`).digest('hex');
+
+const sameHash = (a: string, b: string): boolean => {
+  const x = Buffer.from(a, 'hex');
+  const y = Buffer.from(b, 'hex');
+
+  return x.length === y.length && timingSafeEqual(x, y);
+};
 
 export type CustomerProfile = {
   userId: string;
@@ -34,6 +64,10 @@ export type CustomerProfile = {
   whatsapp?: string;
   whatsappVerifiedAt?: string;
   pendingWhatsapp?: string;
+  otpHash?: string;
+  otpExpiresAt?: string;
+  otpAttempts?: number;
+  otpSentAt?: string;
   codeWindowStart?: string;
   codeCount?: number;
   createdAt: string;
@@ -218,34 +252,46 @@ export const startWhatsappChange = async (
   who: CustomerIdentity,
   rawNumber: unknown,
   locale?: string,
-): Promise<{ to: string }> => {
-  const email = normalizeEmail(who.email);
+): Promise<{ to: string; expiresInSeconds: number }> => {
   const to = normalizeWhatsapp(rawNumber);
 
   if (!to) throw new ProfileError(400, 'INVALID_NUMBER', 'whatsapp number is not valid');
-  if (!isTwilioVerifyConfigured()) throw new ProfileError(503, 'NOT_CONFIGURED', 'WhatsApp verification is not configured');
+  if (!isOtpConfigured()) throw new ProfileError(503, 'NOT_CONFIGURED', 'WhatsApp verification is not configured');
 
   const found = await findProfile(who);
   const item = found ? await getByUserId(found.userId) : undefined;
   const now = new Date();
+
+  if (item?.otpSentAt && now.getTime() - Date.parse(item.otpSentAt) < MIN_RESEND_MS) {
+    throw new ProfileError(429, 'TOO_SOON', 'wait a moment before asking for another code');
+  }
+
   const windowStart = item?.codeWindowStart ? Date.parse(item.codeWindowStart) : 0;
   const inWindow = Boolean(windowStart) && now.getTime() - windowStart < HOUR_MS;
   const count = inWindow ? item?.codeCount || 0 : 0;
 
   if (count >= MAX_CODES_PER_HOUR) throw new ProfileError(429, 'TOO_MANY_CODES', 'too many codes requested, try again later');
 
-  const sent = await sendWhatsAppCode(to, locale);
+  const stamp = now.toISOString();
+  const userId = item?.userId || randomUUID();
+  const code = String(randomInt(0, 1000000)).padStart(6, '0');
+  const sent = await sendWhatsappTemplate(to, otpTemplate(locale), { 1: code });
 
   if (!sent.ok) {
-    // 60203 = Twilio's own send limit for this number; 400 = number rejected.
-    if (sent.code === 60203) throw new ProfileError(429, 'TOO_MANY_CODES', 'too many codes sent to this number');
-    if (sent.httpStatus === 400) throw new ProfileError(400, 'INVALID_NUMBER', sent.message || 'number rejected');
+    // 21211 / 21614 / 63024 = not a valid (WhatsApp) number; 400s otherwise are our setup.
+    if ([21211, 21614, 63024].includes(Number(sent.code))) {
+      throw new ProfileError(400, 'INVALID_NUMBER', sent.message || 'number rejected');
+    }
+    console.error('WhatsApp code send failed', sent.httpStatus, sent.code, sent.message);
     throw new ProfileError(502, 'SEND_FAILED', `WhatsApp code could not be sent (${sent.httpStatus} ${sent.code || ''})`.trim());
   }
 
-  const stamp = now.toISOString();
   const codeFields = {
     pendingWhatsapp: to,
+    otpHash: hashCode(userId, to, code),
+    otpExpiresAt: new Date(now.getTime() + CODE_TTL_MS).toISOString(),
+    otpAttempts: 0,
+    otpSentAt: stamp,
     codeWindowStart: inWindow && item?.codeWindowStart ? item.codeWindowStart : stamp,
     codeCount: count + 1,
   };
@@ -254,10 +300,16 @@ export const startWhatsappChange = async (
     await dynamoDocClient.send(
       new UpdateCommand({
         TableName: TABLE,
-        Key: { userId: item.userId },
-        UpdateExpression: 'SET pendingWhatsapp = :p, codeWindowStart = :w, codeCount = :c, updatedAt = :u',
+        Key: { userId },
+        UpdateExpression:
+          'SET pendingWhatsapp = :p, otpHash = :h, otpExpiresAt = :e, otpAttempts = :a, otpSentAt = :s, ' +
+          'codeWindowStart = :w, codeCount = :c, updatedAt = :u',
         ExpressionAttributeValues: {
           ':p': codeFields.pendingWhatsapp,
+          ':h': codeFields.otpHash,
+          ':e': codeFields.otpExpiresAt,
+          ':a': 0,
+          ':s': stamp,
           ':w': codeFields.codeWindowStart,
           ':c': codeFields.codeCount,
           ':u': stamp,
@@ -267,12 +319,13 @@ export const startWhatsappChange = async (
   } else {
     const created = newProfile(who, stamp, codeFields);
 
+    created.userId = userId;
     await dynamoDocClient.send(
       new PutCommand({ TableName: TABLE, Item: created, ConditionExpression: 'attribute_not_exists(userId)' }),
     );
   }
 
-  return { to };
+  return { to, expiresInSeconds: CODE_TTL_MS / 1000 };
 };
 
 /** Checks the code for the pending number and, if it matches, saves the number. */
@@ -280,32 +333,59 @@ export const confirmWhatsappChange = async (who: CustomerIdentity, rawCode: unkn
   const email = normalizeEmail(who.email);
   const code = typeof rawCode === 'string' ? rawCode.replace(/\s/g, '') : '';
 
-  if (!/^\d{4,10}$/.test(code)) throw new ProfileError(400, 'INVALID_CODE', 'code is required');
-  if (!isTwilioVerifyConfigured()) throw new ProfileError(503, 'NOT_CONFIGURED', 'WhatsApp verification is not configured');
+  if (!/^\d{6}$/.test(code)) throw new ProfileError(400, 'INVALID_CODE', 'a 6-digit code is required');
+  if (!otpKey()) throw new ProfileError(503, 'NOT_CONFIGURED', 'WhatsApp verification is not configured');
 
   const found = await findProfile(who);
   const item = found ? await getByUserId(found.userId) : undefined;
   const to = item?.pendingWhatsapp;
 
-  if (!item || !to) throw new ProfileError(409, 'NO_PENDING', 'no code was requested for this account');
-
-  const check = await checkWhatsAppCode(to, code);
-
-  // 404 = verification expired, used up its attempts or already approved.
-  if (check.httpStatus === 404) throw new ProfileError(410, 'CODE_EXPIRED', 'code expired, request a new one');
-  if (!check.ok) throw new ProfileError(502, 'CHECK_FAILED', `code could not be checked (${check.httpStatus})`);
-  if (check.status !== 'approved') throw new ProfileError(400, 'WRONG_CODE', 'wrong code');
+  if (!item || !to || !item.otpHash) throw new ProfileError(409, 'NO_PENDING', 'no code was requested for this account');
 
   const stamp = new Date().toISOString();
+  const clearCode = 'REMOVE pendingWhatsapp, otpHash, otpExpiresAt, otpAttempts';
 
+  if (!item.otpExpiresAt || Date.parse(item.otpExpiresAt) < Date.now() || (item.otpAttempts || 0) >= MAX_CODE_ATTEMPTS) {
+    await dynamoDocClient.send(
+      new UpdateCommand({
+        TableName: TABLE,
+        Key: { userId: item.userId },
+        UpdateExpression: `SET updatedAt = :t ${clearCode}`,
+        ExpressionAttributeValues: { ':t': stamp },
+      }),
+    );
+    throw new ProfileError(410, 'CODE_EXPIRED', 'code expired, request a new one');
+  }
+
+  if (!sameHash(hashCode(item.userId, to, code), item.otpHash)) {
+    // Count the miss; the hash condition stops a stale request from counting against a newer code.
+    await dynamoDocClient.send(
+      new UpdateCommand({
+        TableName: TABLE,
+        Key: { userId: item.userId },
+        UpdateExpression: 'SET otpAttempts = if_not_exists(otpAttempts, :z) + :one, updatedAt = :t',
+        ConditionExpression: 'otpHash = :h',
+        ExpressionAttributeValues: { ':z': 0, ':one': 1, ':t': stamp, ':h': item.otpHash },
+      }),
+    ).catch(() => undefined);
+    throw new ProfileError(400, 'WRONG_CODE', 'wrong code');
+  }
+
+  // Saves only if this exact code is still the pending one (a code can be used once).
   await dynamoDocClient.send(
     new UpdateCommand({
       TableName: TABLE,
       Key: { userId: item.userId },
-      UpdateExpression: 'SET whatsapp = :w, whatsappVerifiedAt = :t, updatedAt = :t REMOVE pendingWhatsapp',
-      ExpressionAttributeValues: { ':w': to, ':t': stamp },
+      UpdateExpression: `SET whatsapp = :w, whatsappVerifiedAt = :t, updatedAt = :t ${clearCode}`,
+      ConditionExpression: 'otpHash = :h',
+      ExpressionAttributeValues: { ':w': to, ':t': stamp, ':h': item.otpHash },
     }),
-  );
+  ).catch((e: unknown) => {
+    if ((e as { name?: string })?.name === 'ConditionalCheckFailedException') {
+      throw new ProfileError(410, 'CODE_EXPIRED', 'code expired, request a new one');
+    }
+    throw e;
+  });
 
   return toPublic(email, { ...item, whatsapp: to, whatsappVerifiedAt: stamp, updatedAt: stamp });
 };
@@ -323,7 +403,7 @@ export const removeWhatsapp = async (who: CustomerIdentity): Promise<PublicProfi
     new UpdateCommand({
       TableName: TABLE,
       Key: { userId: item.userId },
-      UpdateExpression: 'SET updatedAt = :t REMOVE whatsapp, whatsappVerifiedAt, pendingWhatsapp',
+      UpdateExpression: 'SET updatedAt = :t REMOVE whatsapp, whatsappVerifiedAt, pendingWhatsapp, otpHash, otpExpiresAt, otpAttempts',
       ExpressionAttributeValues: { ':t': stamp },
     }),
   );
