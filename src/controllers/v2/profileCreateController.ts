@@ -80,10 +80,13 @@ export const postProfileCreate = async (req: Request, res: Response): Promise<Re
 // which hands us the login code Auth0 generated for a passwordless phone login. We
 // deliver it with the Meta-approved WhatsApp authentication template (variable {{1}}).
 // Body { to (E.164), code, locale? }.
-const loginTemplate = (locale?: string): string => {
+// Indonesian numbers get the Indonesian template, other countries the English one
+// (Auth0's login locale is always "en" here, so it can't tell us the language).
+const loginTemplate = (to?: string): string => {
   const en = (process.env.TWILIO_TEMPLATE_WHATSAPP_OTP_EN || '').trim();
+  const id = (process.env.TWILIO_TEMPLATE_WHATSAPP_OTP || '').trim();
 
-  return (locale && locale.toLowerCase().startsWith('en') && en) || (process.env.TWILIO_TEMPLATE_WHATSAPP_OTP || '').trim();
+  return (to && !to.startsWith('+62') && en) || id;
 };
 
 const masked = (e164: string): string => `${e164.slice(0, 5)}…${e164.slice(-3)}`;
@@ -101,7 +104,7 @@ export const postWhatsappLoginCode = async (req: Request, res: Response): Promis
   }
 
   try {
-    const sent = await sendWhatsappTemplate(to, loginTemplate(text(body.locale)), { 1: code });
+    const sent = await sendWhatsappTemplate(to, loginTemplate(to), { 1: code });
 
     if (!sent.ok) {
       console.error('WhatsApp login code not sent', masked(to), sent.httpStatus, sent.code, sent.message);
