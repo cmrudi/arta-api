@@ -3,7 +3,6 @@ import { Request, Response } from 'express';
 import { AuthenticatedLocals, getAuth0Email, getAuth0UserId } from '../../middlewares/auth0BearerAuth';
 import {
   confirmWhatsappChange,
-  createProfileIfMissing,
   getProfile,
   CustomerIdentity,
   ProfileError,
@@ -44,10 +43,6 @@ const withCustomer = async (res: Res, fn: (who: CustomerIdentity) => Promise<unk
     return res.status(500).json({ success: false, message: 'profile request failed' });
   }
 };
-
-/** POST /v2/profile/create -> { profile, created }: called by the shop after login; no-op if the profile exists. */
-export const createMyProfile = (_req: Request, res: Res): Promise<Response> =>
-  withCustomer(res, (who) => createProfileIfMissing(who));
 
 /** GET /v2/me/profile */
 export const getMyProfile = (_req: Request, res: Res): Promise<Response> =>
