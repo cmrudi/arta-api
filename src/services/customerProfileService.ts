@@ -459,22 +459,44 @@ export const removeWhatsapp = async (who: CustomerIdentity): Promise<PublicProfi
 };
 
 /**
- * POST /v2/profile/create, called by the shop right after login: the customer's
- * profile, created if they have none yet. Same lookup as everywhere else
- * (Auth0 user id, then email, then the email-derived id); a new row gets the
- * email-derived id, so a concurrent creator (another tab, the SIMCards stamper,
- * createOrder) ends on the same row instead of a second one.
+ * POST /v2/profile/create, called by the Auth0 post-login Action on a user's first
+ * login (no app_metadata.arta_user_id yet). Returns the userId the Action must save
+ * and put in the tokens:
+ *   1. the row with the Action's candidate id (the email-derived id), if it exists;
+ *   2. else the profile already holding this email (e.g. an older profile with a
+ *      random id), so one customer never gets two profiles;
+ *   3. else a new row with the candidate id (email only when verified).
+ * A concurrent creator ends on the same row (conditional put, then read by id).
  */
-export const createProfileIfMissing = async (
-  who: CustomerIdentity,
-): Promise<{ profile: PublicProfile; created: boolean }> => {
-  const email = emailOf(who);
-  const found = await findProfile(who);
+export type ActionLogin = {
+  candidateUserId: string;
+  auth0UserId: string;
+  email?: string; // verified only
+  firstName?: string;
+  lastName?: string;
+};
 
-  if (found) return { profile: toPublic(email, found, who), created: false };
+export const createProfileForLogin = async (login: ActionLogin): Promise<{ userId: string; created: boolean }> => {
+  const byId = await getByUserId(login.candidateUserId);
 
-  const stamp = new Date().toISOString();
-  const created = newProfile(who, stamp, {});
+  if (byId) return { userId: byId.userId, created: false };
+
+  const email = login.email && login.email.trim() ? normalizeEmail(login.email) : undefined;
+
+  if (email) {
+    const byEmail = await queryOne(EMAIL_INDEX, 'email', email);
+
+    if (byEmail) return { userId: byEmail.userId, created: false };
+  }
+
+  const who: CustomerIdentity = {
+    userId: login.candidateUserId,
+    auth0UserId: login.auth0UserId,
+    email,
+    firstName: login.firstName,
+    lastName: login.lastName,
+  };
+  const created = newProfile(who, new Date().toISOString(), {});
 
   try {
     await dynamoDocClient.send(
@@ -482,10 +504,9 @@ export const createProfileIfMissing = async (
     );
   } catch (e) {
     if ((e as { name?: string })?.name !== 'ConditionalCheckFailedException') throw e;
-    const row = await getByUserId(created.userId); // made by someone else just now
 
-    return { profile: toPublic(email, row || created, who), created: false };
+    return { userId: created.userId, created: false }; // made by someone else just now
   }
 
-  return { profile: toPublic(email, created, who), created: true };
+  return { userId: created.userId, created: true };
 };
