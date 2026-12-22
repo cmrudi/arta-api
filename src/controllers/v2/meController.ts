@@ -7,9 +7,11 @@ import {
   CustomerIdentity,
   ProfileError,
   removeWhatsapp,
+  resolveUserId,
   startWhatsappChange,
   updateName,
 } from '../../services/customerProfileService';
+import { listMyEsims } from '../../services/myEsimsService';
 
 type Res = Response<unknown, AuthenticatedLocals>;
 
@@ -74,3 +76,14 @@ export const postWhatsappVerify = (req: Request, res: Res): Promise<Response> =>
 /** DELETE /v2/me/whatsapp */
 export const deleteWhatsapp = (_req: Request, res: Res): Promise<Response> =>
   withCustomer(res, async (who) => ({ profile: await removeWhatsapp(who) }));
+
+/**
+ * GET /v2/me/esims -> { esimList }: the customer's eSIMs (bought, by userId or not-yet-stamped
+ * email; shared with them, by email). Same items as the old POST /v1/esims.
+ */
+export const getMyEsims = (_req: Request, res: Res): Promise<Response> =>
+  withCustomer(res, async (who) => {
+    const email = who.email ? who.email.trim().toLowerCase() : undefined;
+
+    return { esimList: await listMyEsims(await resolveUserId(who), email) };
+  });
