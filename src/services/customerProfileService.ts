@@ -425,3 +425,35 @@ export const removeWhatsapp = async (who: CustomerIdentity): Promise<PublicProfi
 
   return toPublic(email, rest);
 };
+
+/**
+ * POST /v2/profile/create, called by the shop right after login: the customer's
+ * profile, created if they have none yet. Same lookup as everywhere else
+ * (Auth0 user id, then email, then the email-derived id); a new row gets the
+ * email-derived id, so a concurrent creator (another tab, the SIMCards stamper,
+ * createOrder) ends on the same row instead of a second one.
+ */
+export const createProfileIfMissing = async (
+  who: CustomerIdentity,
+): Promise<{ profile: PublicProfile; created: boolean }> => {
+  const email = normalizeEmail(who.email);
+  const found = await findProfile(who);
+
+  if (found) return { profile: toPublic(email, found, who), created: false };
+
+  const stamp = new Date().toISOString();
+  const created = newProfile(who, stamp, {});
+
+  try {
+    await dynamoDocClient.send(
+      new PutCommand({ TableName: TABLE, Item: created, ConditionExpression: 'attribute_not_exists(userId)' }),
+    );
+  } catch (e) {
+    if ((e as { name?: string })?.name !== 'ConditionalCheckFailedException') throw e;
+    const row = await getByUserId(created.userId); // made by someone else just now
+
+    return { profile: toPublic(email, row || created, who), created: false };
+  }
+
+  return { profile: toPublic(email, created, who), created: true };
+};
