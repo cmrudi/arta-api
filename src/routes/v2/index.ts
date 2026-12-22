@@ -1,6 +1,7 @@
 import { Router } from 'express';
 
 import distributorRouter from './distributor';
+import meRouter from './me';
 import orderInternalRouter from './orderInternal';
 import ordersRouter from './orders';
 import partnerRouter from './partner';
@@ -17,6 +18,7 @@ import simReviewRouter from './simReview';
 const v2Router = Router();
 
 v2Router.use(distributorRouter);
+v2Router.use(meRouter);
 v2Router.use(orderInternalRouter);
 v2Router.use(ordersRouter);
 v2Router.use(partnerRouter);
