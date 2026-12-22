@@ -1,6 +1,6 @@
 import { Router } from 'express';
 
-import { deleteWhatsapp, getMyProfile, postWhatsappCode, postWhatsappVerify, putMyProfile } from '../../controllers/v2/meController';
+import { deleteWhatsapp, getMyEsims, getMyProfile, postWhatsappCode, postWhatsappVerify, putMyProfile } from '../../controllers/v2/meController';
 import { requireAuth0Customer } from '../../middlewares/auth0EndUserAuth';
 
 // The signed-in customer's own profile (shop profile page). Authorized with the
@@ -9,6 +9,7 @@ import { requireAuth0Customer } from '../../middlewares/auth0EndUserAuth';
 const meRouter = Router();
 
 meRouter.get('/me/profile', requireAuth0Customer, getMyProfile);
+meRouter.get('/me/esims', requireAuth0Customer, getMyEsims);
 meRouter.put('/me/profile', requireAuth0Customer, putMyProfile);
 meRouter.post('/me/whatsapp/code', requireAuth0Customer, postWhatsappCode);
 meRouter.post('/me/whatsapp/verify', requireAuth0Customer, postWhatsappVerify);

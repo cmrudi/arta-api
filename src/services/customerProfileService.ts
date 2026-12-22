@@ -219,6 +219,10 @@ const getByUserId = async (userId: string): Promise<CustomerProfile | undefined>
   return res.Item as CustomerProfile | undefined;
 };
 
+/** The customer's Arta userId: the token's claim, else the profile found by Auth0 id / verified email. */
+export const resolveUserId = async (who: CustomerIdentity): Promise<string | undefined> =>
+  who.userId || (await findProfile(who))?.userId;
+
 export const getProfile = async (who: CustomerIdentity): Promise<PublicProfile> =>
   toPublic(emailOf(who), await findProfile(who), who);
 
