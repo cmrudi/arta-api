@@ -1,7 +1,7 @@
 import { NextFunction, Request, Response } from 'express';
 import jwt, { Algorithm, JwtPayload, VerifyErrors, VerifyOptions } from 'jsonwebtoken';
 
-import { AuthenticatedLocals, getAuth0Email } from './auth0BearerAuth';
+import { AuthenticatedLocals, getAuth0Email, getAuth0UserId } from './auth0BearerAuth';
 
 const END_USER_MIDDLEWARE_VERSION = '2026-08-10-2';
 const isAuth0DebugEnabled = (): boolean => process.env.AUTH0_DEBUG === 'true';
@@ -202,7 +202,7 @@ const deny = (
  * API audience. Keep the two separate: widening the M2M middleware to accept
  * browser tokens would let any signed-in user reach the distributor routes.
  */
-export const requireAuth0EndUser = async (
+const endUserMiddleware = (opts: { userIdIsEnough: boolean }) => async (
   req: Request,
   res: Response<unknown, AuthenticatedLocals>,
   next: NextFunction,
@@ -274,6 +274,15 @@ export const requireAuth0EndUser = async (
     });
   }
 
+  // Customer routes keyed on the Arta userId accept a token that carries the
+  // user_id claim even without an email (WhatsApp login). The controller then
+  // ignores an email the token marks unverified.
+  if (opts.userIdIsEnough && getAuth0UserId(payload)) {
+    res.locals.auth = payload;
+
+    return next();
+  }
+
   // ID tokens carry `email` natively; access tokens only have it when a tenant
   // Action stamps the namespaced claim. getAuth0Email handles both.
   const email = getAuth0Email(payload);
@@ -293,3 +302,12 @@ export const requireAuth0EndUser = async (
 
   next();
 };
+
+/** End-user routes keyed on the email (SIM, refund, promo, partner): a verified email is required. */
+export const requireAuth0EndUser = endUserMiddleware({ userIdIsEnough: false });
+
+/**
+ * Customer routes keyed on the Arta userId (profile): a token with the user_id
+ * claim is enough; without it, the same email rules as requireAuth0EndUser.
+ */
+export const requireAuth0Customer = endUserMiddleware({ userIdIsEnough: true });
