@@ -24,6 +24,9 @@ import { isTwilioWhatsappConfigured, sendWhatsappTemplate } from '../lib/twilioW
 const TABLE = process.env.CUSTOMER_PROFILE_TABLE_NAME || 'CustomerProfile';
 const AUTH0_INDEX = 'auth0UserId-index';
 const EMAIL_INDEX = 'email-index';
+// Verified WhatsApp number (E.164) -> profile. One number belongs to one profile: it is
+// how a WhatsApp login finds the customer.
+const WHATSAPP_INDEX = 'whatsapp-index';
 // At most this many codes per customer per hour, and not more often than every 30 s.
 const MAX_CODES_PER_HOUR = 5;
 const HOUR_MS = 60 * 60 * 1000;
@@ -187,6 +190,10 @@ const queryOne = async (index: string, key: string, value: string): Promise<Cust
   // Should be one; if a race ever made two, use the oldest consistently.
   return items.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))[0];
 };
+
+/** The profile that has this verified WhatsApp number (E.164), if any. */
+export const findByWhatsapp = async (e164: string): Promise<CustomerProfile | undefined> =>
+  queryOne(WHATSAPP_INDEX, 'whatsapp', e164);
 
 /**
  * The profile for this login. With a userId (token claim) only that row counts.
@@ -417,6 +424,13 @@ export const confirmWhatsappChange = async (who: CustomerIdentity, rawCode: unkn
     throw new ProfileError(400, 'WRONG_CODE', 'wrong code');
   }
 
+  // One number, one profile: a WhatsApp login finds the customer by it.
+  const holder = await findByWhatsapp(to);
+
+  if (holder && holder.userId !== item.userId) {
+    throw new ProfileError(409, 'NUMBER_TAKEN', 'this WhatsApp number is already used by another account');
+  }
+
   // Saves only if this exact code is still the pending one (a code can be used once).
   await dynamoDocClient.send(
     new UpdateCommand({
@@ -476,6 +490,7 @@ export type ActionLogin = {
   candidateUserId: string;
   auth0UserId: string;
   email?: string; // verified only
+  phone?: string; // verified only (WhatsApp login), E.164
   firstName?: string;
   lastName?: string;
 };
@@ -493,6 +508,16 @@ export const createProfileForLogin = async (login: ActionLogin): Promise<{ userI
     if (byEmail) return { userId: byEmail.userId, created: false };
   }
 
+  // A WhatsApp login: the profile that verified this number (e.g. an email customer who
+  // added it on their profile page) is the same customer.
+  const phone = login.phone ? normalizeWhatsapp(login.phone) || undefined : undefined;
+
+  if (phone) {
+    const byPhone = await findByWhatsapp(phone);
+
+    if (byPhone) return { userId: byPhone.userId, created: false };
+  }
+
   const who: CustomerIdentity = {
     userId: login.candidateUserId,
     auth0UserId: login.auth0UserId,
@@ -500,7 +525,9 @@ export const createProfileForLogin = async (login: ActionLogin): Promise<{ userI
     firstName: login.firstName,
     lastName: login.lastName,
   };
-  const created = newProfile(who, new Date().toISOString(), {});
+  const stamp = new Date().toISOString();
+  // A phone login proved the number by its code, so it is saved as verified.
+  const created = newProfile(who, stamp, phone ? { whatsapp: phone, whatsappVerifiedAt: stamp } : {});
 
   try {
     await dynamoDocClient.send(

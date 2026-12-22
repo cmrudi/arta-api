@@ -4,10 +4,12 @@
  * Gives every login its Arta CustomerProfile, by userId:
  *   - Later logins (app_metadata.arta_user_id set): no network call, just the claim.
  *   - First login per Auth0 user: calls arta-api POST /v2/profile/create with a
- *     candidate id (UUIDv5 of the verified email, same as arta-api emailUserId.ts and
- *     the SIMCards backfill). arta-api returns the profile's real id (an existing
- *     profile for that email wins, else it creates one with the candidate). The
- *     returned id is saved in app_metadata.arta_user_id.
+ *     candidate id: UUIDv5 of the verified email (same as arta-api emailUserId.ts and
+ *     the SIMCards backfill), or for a WhatsApp (passwordless phone) login, of the
+ *     verified phone number. arta-api returns the profile's real id: an existing
+ *     profile for that email, or the profile that verified that WhatsApp number, wins;
+ *     else it creates one with the candidate. The returned id is saved in
+ *     app_metadata.arta_user_id.
  *   - Adds the claim https://api.artamobile.id/user_id to the ID and access tokens.
  * Any failure (timeout, error) never blocks the login: no claim this time, nothing
  * saved, and it is tried again at the next login. arta-api then finds the
@@ -37,10 +39,14 @@ exports.onExecutePostLogin = async (event, api) => {
   let userId = event.user.app_metadata && event.user.app_metadata.arta_user_id;
 
   if (!userId) {
-    const email = typeof event.user.email === 'string' ? event.user.email.trim().toLowerCase() : '';
+    const email = typeof event.user.email === 'string' && event.user.email_verified === true
+      ? event.user.email.trim().toLowerCase()
+      : '';
+    const phone = typeof event.user.phone_number === 'string' && event.user.phone_verified === true
+      ? event.user.phone_number.trim()
+      : '';
 
-    // Email logins only for now; WhatsApp-only logins will get their own candidate id.
-    if (!email || event.user.email_verified !== true) return;
+    if (!email && !phone) return;
     if (!event.secrets.ARTA_ACTION_SECRET) {
       console.log('ARTA_ACTION_SECRET is not set');
       return;
@@ -51,10 +57,10 @@ exports.onExecutePostLogin = async (event, api) => {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-arta-action-secret': event.secrets.ARTA_ACTION_SECRET },
         body: JSON.stringify({
-          userId: uuidv5(NAMESPACE, `email:${email}`),
+          userId: uuidv5(NAMESPACE, email ? `email:${email}` : `phone:${phone}`),
           auth0UserId: event.user.user_id,
-          email,
-          emailVerified: true,
+          ...(email ? { email, emailVerified: true } : {}),
+          ...(phone ? { phone, phoneVerified: true } : {}),
           firstName: event.user.given_name,
           lastName: event.user.family_name,
         }),
