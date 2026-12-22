@@ -5,6 +5,7 @@
 //   userId (S, partition key)  our own id for the customer (UUID)
 //   auth0UserId (S)            Auth0 `sub` of the login that created the row, GSI auth0UserId-index
 //   email (S, lowercase)       GSI email-index
+//   firstName, lastName (S)    from the login (Google gives them) or typed on the profile page
 //   whatsapp (S, E.164)        set only after the WhatsApp code is approved
 //
 // A login is matched by auth0UserId first, then by email: the API only accepts
@@ -28,6 +29,8 @@ export type CustomerProfile = {
   userId: string;
   auth0UserId: string;
   email: string;
+  firstName?: string;
+  lastName?: string;
   whatsapp?: string;
   whatsappVerifiedAt?: string;
   pendingWhatsapp?: string;
@@ -37,13 +40,32 @@ export type CustomerProfile = {
   updatedAt: string;
 };
 
-export type CustomerIdentity = { auth0UserId: string; email: string };
+/** Who is calling, from the Auth0 token. Names are the token's given_name / family_name, if any. */
+export type CustomerIdentity = { auth0UserId: string; email: string; firstName?: string; lastName?: string };
 
 export type PublicProfile = {
   userId: string | null;
   email: string;
+  firstName: string | null;
+  lastName: string | null;
   whatsapp: string | null;
   whatsappVerifiedAt: string | null;
+};
+
+const NAME_MAX = 50;
+
+/** Trimmed, single-spaced name; '' when empty. Null when it is too long or has odd characters. */
+export const normalizeName = (value: unknown): string | null => {
+  if (value === undefined || value === null) return '';
+  if (typeof value !== 'string') return null;
+
+  const name = value.trim().replace(/\s+/g, ' ');
+
+  if (name.length > NAME_MAX) return null;
+  // Letters in any script, combining marks, spaces, apostrophe, dot, hyphen.
+  if (name && !/^[\p{L}\p{M}' .-]+$/u.test(name)) return null;
+
+  return name;
 };
 
 export class ProfileError extends Error {
@@ -79,9 +101,12 @@ export const normalizeWhatsapp = (value: unknown): string | null => {
   return /^\+[1-9]\d{7,14}$/.test(e164) ? e164 : null;
 };
 
-const toPublic = (email: string, item?: CustomerProfile): PublicProfile => ({
+// Saved names win; before anything is saved, the login's names are shown.
+const toPublic = (email: string, item?: CustomerProfile, who?: CustomerIdentity): PublicProfile => ({
   userId: item?.userId || null,
   email: item?.email || email,
+  firstName: (item ? item.firstName : who?.firstName) || null,
+  lastName: (item ? item.lastName : who?.lastName) || null,
   whatsapp: item?.whatsapp || null,
   whatsappVerifiedAt: item?.whatsappVerifiedAt || null,
 });
@@ -119,7 +144,74 @@ const getByUserId = async (userId: string): Promise<CustomerProfile | undefined>
 };
 
 export const getProfile = async (who: CustomerIdentity): Promise<PublicProfile> =>
-  toPublic(normalizeEmail(who.email), await findProfile(who));
+  toPublic(normalizeEmail(who.email), await findProfile(who), who);
+
+/** Names from the token, cleaned; dropped if they would not pass normalizeName. */
+const tokenNames = (who: CustomerIdentity): { firstName?: string; lastName?: string } => {
+  const firstName = normalizeName(who.firstName);
+  const lastName = normalizeName(who.lastName);
+
+  return { ...(firstName ? { firstName } : {}), ...(lastName ? { lastName } : {}) };
+};
+
+/** A new profile row for this login (names from the token when it has them). */
+const newProfile = (who: CustomerIdentity, stamp: string, extra: Partial<CustomerProfile>): CustomerProfile => ({
+  userId: randomUUID(),
+  auth0UserId: who.auth0UserId,
+  email: normalizeEmail(who.email),
+  ...tokenNames(who),
+  ...extra,
+  createdAt: stamp,
+  updatedAt: stamp,
+});
+
+/** Saves the customer's first and last name (creates the profile if needed). */
+export const updateName = async (
+  who: CustomerIdentity,
+  rawFirst: unknown,
+  rawLast: unknown,
+): Promise<PublicProfile> => {
+  const email = normalizeEmail(who.email);
+  const firstName = normalizeName(rawFirst);
+  const lastName = normalizeName(rawLast);
+
+  if (firstName === null || lastName === null) throw new ProfileError(400, 'INVALID_NAME', 'name is not valid');
+  if (!firstName) throw new ProfileError(400, 'INVALID_NAME', 'first name is required');
+
+  const stamp = new Date().toISOString();
+  const found = await findProfile(who);
+
+  if (!found) {
+    const created = newProfile(who, stamp, {});
+
+    created.firstName = firstName;
+    if (lastName) created.lastName = lastName;
+    else delete created.lastName;
+    await dynamoDocClient.send(
+      new PutCommand({ TableName: TABLE, Item: created, ConditionExpression: 'attribute_not_exists(userId)' }),
+    );
+
+    return toPublic(email, created);
+  }
+
+  await dynamoDocClient.send(
+    new UpdateCommand({
+      TableName: TABLE,
+      Key: { userId: found.userId },
+      UpdateExpression: lastName
+        ? 'SET firstName = :f, lastName = :l, updatedAt = :t'
+        : 'SET firstName = :f, updatedAt = :t REMOVE lastName',
+      ExpressionAttributeValues: { ':f': firstName, ':t': stamp, ...(lastName ? { ':l': lastName } : {}) },
+    }),
+  );
+
+  const next: CustomerProfile = { ...found, firstName, updatedAt: stamp };
+
+  if (lastName) next.lastName = lastName;
+  else delete next.lastName;
+
+  return toPublic(email, next);
+};
 
 /** Sends a WhatsApp code to the number; it is saved only once the code is checked. */
 export const startWhatsappChange = async (
@@ -173,14 +265,7 @@ export const startWhatsappChange = async (
       }),
     );
   } else {
-    const created: CustomerProfile = {
-      userId: randomUUID(),
-      auth0UserId: who.auth0UserId,
-      email,
-      ...codeFields,
-      createdAt: stamp,
-      updatedAt: stamp,
-    };
+    const created = newProfile(who, stamp, codeFields);
 
     await dynamoDocClient.send(
       new PutCommand({ TableName: TABLE, Item: created, ConditionExpression: 'attribute_not_exists(userId)' }),

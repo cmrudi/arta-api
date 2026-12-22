@@ -8,6 +8,7 @@ import {
   ProfileError,
   removeWhatsapp,
   startWhatsappChange,
+  updateName,
 } from '../../services/customerProfileService';
 
 type Res = Response<unknown, AuthenticatedLocals>;
@@ -16,13 +17,18 @@ type Res = Response<unknown, AuthenticatedLocals>;
 const withCustomer = async (res: Res, fn: (who: CustomerIdentity) => Promise<unknown>): Promise<Response> => {
   const email = getAuth0Email(res.locals.auth);
   const sub = res.locals.auth?.sub;
+  const claim = (k: string): string | undefined => {
+    const v = res.locals.auth?.[k];
+
+    return typeof v === 'string' && v.trim() ? v.trim() : undefined;
+  };
 
   if (!email || typeof sub !== 'string' || !sub.trim()) {
     return res.status(403).json({ success: false, message: 'token does not carry an email and user id' });
   }
 
   try {
-    return res.status(200).json({ success: true, ...((await fn({ auth0UserId: sub.trim(), email })) as object) });
+    return res.status(200).json({ success: true, ...((await fn({ auth0UserId: sub.trim(), email, firstName: claim('given_name'), lastName: claim('family_name') })) as object) });
   } catch (error) {
     if (error instanceof ProfileError) {
       return res.status(error.status).json({ success: false, reason: error.reason, message: error.message });
@@ -37,6 +43,14 @@ const withCustomer = async (res: Res, fn: (who: CustomerIdentity) => Promise<unk
 /** GET /v2/me/profile */
 export const getMyProfile = (_req: Request, res: Res): Promise<Response> =>
   withCustomer(res, async (who) => ({ profile: await getProfile(who) }));
+
+/** PUT /v2/me/profile { firstName, lastName } */
+export const putMyProfile = (req: Request, res: Res): Promise<Response> =>
+  withCustomer(res, async (who) => {
+    const body = (req.body || {}) as { firstName?: unknown; lastName?: unknown };
+
+    return { profile: await updateName(who, body.firstName, body.lastName) };
+  });
 
 /** POST /v2/me/whatsapp/code { whatsapp, locale? } -> sends a WhatsApp code. */
 export const postWhatsappCode = (req: Request, res: Res): Promise<Response> =>
