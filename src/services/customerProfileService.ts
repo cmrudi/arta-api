@@ -11,11 +11,12 @@
 // A login is matched by auth0UserId first, then by email: the API only accepts
 // verified emails, so a customer who signs in with Google one day and with email
 // + password the next (two Auth0 user ids, same email) still gets one profile.
-import { createHmac, randomInt, randomUUID, timingSafeEqual } from 'crypto';
+import { createHmac, randomInt, timingSafeEqual } from 'crypto';
 
 import { GetCommand, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 
 import { dynamoDocClient } from '../lib/dynamo';
+import { emailUserId } from '../lib/emailUserId';
 import { isTwilioWhatsappConfigured, sendWhatsappTemplate } from '../lib/twilioWhatsapp';
 
 const TABLE = process.env.CUSTOMER_PROFILE_TABLE_NAME || 'CustomerProfile';
@@ -169,7 +170,14 @@ const findProfile = async (who: CustomerIdentity): Promise<CustomerProfile | und
 
   if (byAuth0) return byAuth0;
 
-  return queryOne(EMAIL_INDEX, 'email', normalizeEmail(who.email));
+  const email = normalizeEmail(who.email);
+  const byEmail = await queryOne(EMAIL_INDEX, 'email', email);
+
+  if (byEmail) return byEmail;
+
+  // A row created a moment ago may not be in the email index yet; profiles made for
+  // an email have a fixed id, so read that one directly (strongly consistent).
+  return getByUserId(emailUserId(email));
 };
 
 /** Re-reads by primary key (strongly consistent) after a GSI lookup. */
@@ -192,7 +200,7 @@ const tokenNames = (who: CustomerIdentity): { firstName?: string; lastName?: str
 
 /** A new profile row for this login (names from the token when it has them). */
 const newProfile = (who: CustomerIdentity, stamp: string, extra: Partial<CustomerProfile>): CustomerProfile => ({
-  userId: randomUUID(),
+  userId: emailUserId(normalizeEmail(who.email)),
   auth0UserId: who.auth0UserId,
   email: normalizeEmail(who.email),
   ...tokenNames(who),
@@ -275,7 +283,7 @@ export const startWhatsappChange = async (
   if (count >= MAX_CODES_PER_HOUR) throw new ProfileError(429, 'TOO_MANY_CODES', 'too many codes requested, try again later');
 
   const stamp = now.toISOString();
-  const userId = item?.userId || randomUUID();
+  const userId = item?.userId || emailUserId(normalizeEmail(who.email));
   const code = String(randomInt(0, 1000000)).padStart(6, '0');
   const sent = await sendWhatsappTemplate(to, otpTemplate(locale), { 1: code });
 
