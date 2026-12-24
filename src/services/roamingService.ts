@@ -37,6 +37,8 @@ export type RoamingPackage = {
   type: 'combo' | 'internet';
   /** Package line taken from the product code, e.g. umroh or haji. */
   group: string;
+  /** What the quota is made of, e.g. main and transit quota; '' when not set. */
+  description: string;
 };
 
 export type RoamingRegion = {
@@ -92,11 +94,12 @@ const toPackage = (product: Record<string, unknown>): RoamingPackage | null => {
     sms,
     type: minutes > 0 || sms > 0 ? 'combo' : 'internet',
     group: groupOf(code),
+    description: str(product.description),
   };
 };
 
 /**
- * Public lookup for the shop's /tsel page: checks the customer's number belongs
+ * Public lookup for the shop's /roaming page: checks the customer's number belongs
  * to the operator, then lists the roaming packages it can buy. The regions are
  * hidden (Region.enabled false) and the packages never show on region pages
  * (disableFirstPurchase), so this is the only place they are listed.
