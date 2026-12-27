@@ -2,7 +2,7 @@ import { Request, Response } from 'express';
 
 import { findRoamingPackages } from '../../services/roamingService';
 
-/** Public: roaming packages an operator's number can buy, for the shop's /tsel page. */
+/** Public: roaming packages an operator's number can buy, for the shop's /roaming page. */
 export const getRoamingPackages = async (req: Request, res: Response): Promise<Response> => {
   try {
     const body = (req.body || {}) as { msisdn?: unknown; preview?: unknown };

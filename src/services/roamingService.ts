@@ -21,6 +21,13 @@ const OPERATORS: Record<string, Operator> = {
     prefixes: ['0811', '0812', '0813', '0821', '0822', '0823', '0851', '0852', '0853'],
     regionCodes: ['tsel-roaming-sa'],
   },
+  indosat: {
+    key: 'indosat',
+    name: 'IM3',
+    // Indosat IM3 only; Tri (0895-0899) is the same company but another network brand.
+    prefixes: ['0814', '0815', '0816', '0855', '0856', '0857', '0858'],
+    regionCodes: ['im3-roaming-sa'],
+  },
 };
 
 export type RoamingPackage = {
@@ -70,7 +77,7 @@ const GROUP_ORDER = ['umroh', 'haji'];
 const rank = (list: string[], value: string): number => (list.includes(value) ? list.indexOf(value) : list.length);
 
 const groupOf = (code: string): string => {
-  const match = /^tsel-roamax-([a-z]+)-/.exec(code);
+  const match = /^(?:tsel-roamax|im3-roaming)-([a-z]+)-/.exec(code);
   return match ? match[1] : 'other';
 };
 
